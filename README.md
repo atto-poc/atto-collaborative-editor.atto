@@ -41,3 +41,26 @@ Use typed operations, explicit state ownership, bounded queues and replaceable I
 
 Layout: `src/` domain/adapters, `tests/` fixtures, `formal/` models, `bench/` workloads, `docs/` evidence. See [spec](https://github.com/atto-lang/atto-spec) and [POC conformance](https://github.com/atto-poc/atto-poc-conformance).
 <!-- /atto-poc-roadmap-v1 -->
+
+<!-- atto-poc-implementation-v2 -->
+## Detailed implementation design (proposed)
+
+**Components:** Document replica, operation log, presence actor, sync adapter. Explicit ownership, typed interfaces and bounded queues.
+
+### Algorithm and implementation order
+Implement sequence CRDT or operational transformation after documenting chosen semantics; stable op IDs, deterministic tie-break and explicit causal buffering; isolate presence from durable document.
+
+### Executable acceptance workload
+Two clients edit offline, reconnect with reordered duplicate operations, compare visible text; test Unicode and concurrent delete.
+
+### Formal obligations
+Convergence and idempotence under stated delivery assumptions; no lost accepted operations except defined conflict semantics. Document bounds, assumptions and counterexamples.
+
+### Benchmark
+Operations/sec, convergence delay, metadata overhead. Pin source/compiler SHAs, workload and executed runner; measure allocations and peak memory.
+
+### Delivery gates
+1. Deterministic Atto fixture and negative tests.
+2. Actual guest integration and bounded-resource/failure tests.
+3. Formal checks and applicable backend parity; report unsupported and NOT_EXECUTED explicitly. AOT and zero-guest-GC require measured evidence.
+<!-- /atto-poc-implementation-v2 -->
