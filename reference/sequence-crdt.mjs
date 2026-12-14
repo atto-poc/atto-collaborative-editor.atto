@@ -5,7 +5,7 @@ function assert(ok, msg){if(!ok)throw Error(msg)}
 function replica(limit=128){
   if(!Number.isSafeInteger(limit)||limit<1||limit>16384)throw RangeError("invalid replica capacity");
   const ops=new Map();
-  function receive(op){
+  function normalize(op){
     if(!op||!Number.isSafeInteger(op.clock)||op.clock<1||!["a","b","c"].includes(op.actor)||!["insert","delete"].includes(op.kind))throw Error("invalid op");
     const id=`${op.clock}:${op.actor}`;
     const ref=op.ref;
@@ -16,10 +16,25 @@ function replica(limit=128){
       if(typeof op.char!=="string"||[...op.char].length!==1||/[\uD800-\uDFFF]/u.test(op.char))throw Error("invalid scalar");
     }else if(ref===null||op.char!==undefined)throw Error("invalid deletion");
     const canonical=JSON.stringify([op.clock,op.actor,op.kind,ref,op.char??null]);
-    if(ops.has(id)){if(ops.get(id).canonical!==canonical)throw Error("identity collision");return false}
-    if(ops.size>=limit)throw Error("capacity");
-    ops.set(id,{id,clock:op.clock,actor:op.actor,kind:op.kind,ref,char:op.char,canonical});
-    return true;
+    return {id,clock:op.clock,actor:op.actor,kind:op.kind,ref,char:op.char,canonical};
+  }
+  function merge(batch){
+    if(!Array.isArray(batch)||batch.length>16384)throw RangeError("invalid batch");
+    const staged=new Map();
+    for(const op of batch){
+      const entry=normalize(op);
+      const old=ops.get(entry.id)??staged.get(entry.id);
+      if(old){if(old.canonical!==entry.canonical)throw Error("identity collision");continue}
+      if(ops.size+staged.size>=limit)throw Error("capacity");
+      staged.set(entry.id,entry);
+    }
+    for(const [id,entry] of staged)ops.set(id,entry);
+    return staged.size;
+  }
+  function receive(op){return merge([op])===1}
+  function snapshot(){
+    return [...ops.values()].sort((a,b)=>a.clock-b.clock||(a.actor<b.actor?-1:a.actor>b.actor?1:0))
+      .map(({clock,actor,kind,ref,char})=>kind==="insert"?{clock,actor,kind,ref,char}:{clock,actor,kind,ref});
   }
   function view(){
     const children=new Map(), deleted=new Set();
@@ -42,7 +57,7 @@ function replica(limit=128){
     const unresolvedDeletes=Array.from(ops.values()).filter(op=>op.kind==="delete"&&!visited.has(op.ref)).length;
     return {text:output.join(""),reachable:visited.size,accepted:ops.size,unresolved,unresolvedDeletes};
   }
-  return {receive,view};
+  return {receive,view,merge,snapshot};
 }
 function* permutations(xs){if(!xs.length){yield [];return}for(let i=0;i<xs.length;i++)for(const rest of permutations(xs.filter((_,j)=>i!==j)))yield [xs[i],...rest]}
 function tests(){
@@ -93,3 +108,32 @@ function hardeningTests(){
   return {deep:16384,invalidCapacities:7,invalidReferencePermutations:cases};
 }
 console.log("PASS bounded iterative CRDT",JSON.stringify(hardeningTests()));
+
+function batchTests(){
+  const all=[{clock:1,actor:"a",kind:"insert",ref:null,char:"A"},
+    {clock:1,actor:"b",kind:"insert",ref:null,char:"B"},
+    {clock:2,actor:"a",kind:"insert",ref:"1:a",char:"x"},
+    {clock:2,actor:"b",kind:"delete",ref:"1:a"},
+    {clock:3,actor:"c",kind:"insert",ref:"2:a",char:"!"}];
+  const subset=m=>all.filter((_,i)=>m&(1<<i));
+  const same=(a,b)=>JSON.stringify(a.snapshot())===JSON.stringify(b.snapshot())&&JSON.stringify(a.view())===JSON.stringify(b.view());
+  let pairs=0;
+  for(let a=0;a<32;a++)for(let b=0;b<32;b++){
+    const left=replica(),right=replica(),want=replica();
+    left.merge(subset(a));right.merge(subset(b));want.merge(subset(a|b));
+    const l=left.snapshot(),r=right.snapshot();
+    left.merge(r);right.merge(l);
+    assert(same(left,right)&&same(left,want),"union and convergence");
+    assert(left.merge(r)===0&&same(left,want),"idempotence");pairs++;
+  }
+  const r=replica(2);r.receive(all[0]);const before=JSON.stringify(r.snapshot());
+  for(const bad of [[all[1],all[2]],[all[1],{...all[0],char:"Z"}],[all[1],{...all[1],char:"X"}],[all[1],null]]){
+    let rejected=false;try{r.merge(bad)}catch{rejected=true}
+    assert(rejected&&JSON.stringify(r.snapshot())===before,"atomic batch rejection");
+  }
+  const exported=r.snapshot();exported[0].char="Z";exported.push(all[1]);
+  assert(JSON.stringify(r.snapshot())===before,"snapshot isolation");
+  assert(r.merge([all[1],all[1]])===1,"batch deduplication");
+  return {pairs,atomicRejections:4,snapshotIsolation:true};
+}
+console.log("PASS atomic CRDT batch merge",JSON.stringify(batchTests()));
