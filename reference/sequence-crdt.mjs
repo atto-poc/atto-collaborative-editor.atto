@@ -6,6 +6,15 @@ function replica(limit=128){
   if(!Number.isSafeInteger(limit)||limit<1||limit>16384)throw RangeError("invalid replica capacity");
   const ops=new Map();
   function normalize(op){
+    // Admit decoded plain data only. Reject accessors, inherited fields and
+    // unknown keys before reading any operation value.
+    if(!op||typeof op!=="object"||![Object.prototype,null].includes(Object.getPrototypeOf(op)))throw Error("invalid record");
+    const descriptors=Object.getOwnPropertyDescriptors(op);
+    const keys=Reflect.ownKeys(descriptors);
+    const kind=descriptors.kind?.value;
+    const expected=kind==="insert"?["clock","actor","kind","ref","char"]:["clock","actor","kind","ref"];
+    if(keys.length!==expected.length||!expected.every(k=>Object.hasOwn(descriptors,k)&&Object.hasOwn(descriptors[k],"value")))throw Error("invalid fields");
+    op=Object.fromEntries(expected.map(k=>[k,descriptors[k].value]));
     if(!op||!Number.isSafeInteger(op.clock)||op.clock<1||!["a","b","c"].includes(op.actor)||!["insert","delete"].includes(op.kind))throw Error("invalid op");
     const id=`${op.clock}:${op.actor}`;
     const ref=op.ref;
@@ -21,7 +30,10 @@ function replica(limit=128){
   function merge(batch){
     if(!Array.isArray(batch)||batch.length>16384)throw RangeError("invalid batch");
     const staged=new Map();
-    for(const op of batch){
+    for(let i=0;i<batch.length;i++){
+      const d=Object.getOwnPropertyDescriptor(batch,String(i));
+      if(!d||!Object.hasOwn(d,"value"))throw Error("invalid batch item");
+      const op=d.value;
       const entry=normalize(op);
       const old=ops.get(entry.id)??staged.get(entry.id);
       if(old){if(old.canonical!==entry.canonical)throw Error("identity collision");continue}
@@ -137,3 +149,21 @@ function batchTests(){
   return {pairs,atomicRejections:4,snapshotIsolation:true};
 }
 console.log("PASS atomic CRDT batch merge",JSON.stringify(batchTests()));
+
+function strictRecords(){
+  const r=replica(),a={clock:1,actor:"a",kind:"insert",ref:null,char:"A"},b={...a,clock:2};
+  r.receive(a);const before=JSON.stringify(r.snapshot());
+  let invoked=0;const getter={...b};Object.defineProperty(getter,"char",{get(){invoked++;return "B"}});
+  const inherited=Object.create(b),array=[];Object.defineProperty(array,"0",{get(){invoked++;return b}});
+  const sparse=Array(2);sparse[1]=b;
+  const symbol={...b,[Symbol("hidden")]:1};
+  let rejected=0;
+  for(const batch of [[b,{...b,clock:3,extra:true}],[getter],[inherited],array,sparse,[symbol],[{clock:2,actor:"a",kind:"delete",ref:"1:a",char:undefined}]]){
+    let failed=false;try{r.merge(batch)}catch{failed=true}
+    assert(failed&&JSON.stringify(r.snapshot())===before,"strict atomic record rejection");rejected++;
+  }
+  assert(invoked===0,"accessor never executed");
+  assert(r.receive(JSON.parse(JSON.stringify(b)))&&r.view().text==="AA","decoded data admitted");
+  return rejected;
+}
+console.log("PASS strict CRDT records",strictRecords());
