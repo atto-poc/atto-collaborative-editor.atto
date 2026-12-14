@@ -3,6 +3,7 @@
 // and no capacity rejection in convergence histories. No tombstone GC or undo.
 function assert(ok, msg){if(!ok)throw Error(msg)}
 function replica(limit=128){
+  if(!Number.isSafeInteger(limit)||limit<1||limit>16384)throw RangeError("invalid replica capacity");
   const ops=new Map();
   function receive(op){
     if(!op||!Number.isSafeInteger(op.clock)||op.clock<1||!["a","b","c"].includes(op.actor)||!["insert","delete"].includes(op.kind))throw Error("invalid op");
@@ -28,10 +29,18 @@ function replica(limit=128){
       children.get(op.ref).push(op);
     }
     for(const list of children.values())list.sort((a,b)=>a.clock-b.clock||(a.actor<b.actor?-1:a.actor>b.actor?1:0));
-    let text="",visible=0;
-    function visit(parent){for(const op of children.get(parent)??[]){if(!deleted.has(op.id))text+=op.char;visible++;visit(op.id)}}
-    visit(null);
-    return {text,reachable:visible,accepted:ops.size};
+    const output=[], visited=new Set(), stack=[...(children.get(null)??[])].reverse();
+    while(stack.length){
+      const op=stack.pop();visited.add(op.id);
+      if(!deleted.has(op.id))output.push(op.char);
+      const descendants=children.get(op.id)??[];
+      for(let i=descendants.length-1;i>=0;i--)stack.push(descendants[i]);
+    }
+    // Missing parents and delete-as-parent references never become visible.
+    // Report unresolved insertions separately from valid tombstones.
+    const unresolved=Array.from(ops.values()).filter(op=>op.kind==="insert"&&!visited.has(op.id)).length;
+    const unresolvedDeletes=Array.from(ops.values()).filter(op=>op.kind==="delete"&&!visited.has(op.ref)).length;
+    return {text:output.join(""),reachable:visited.size,accepted:ops.size,unresolved,unresolvedDeletes};
   }
   return {receive,view};
 }
@@ -63,3 +72,24 @@ function tests(){
   return histories;
 }
 console.log("PASS editor convergence",tests(),"permutations");
+
+function hardeningTests(){
+  for(const capacity of [0,-1,1.5,NaN,Infinity,16385,"128"]){
+    let rejected=false;try{replica(capacity)}catch{rejected=true}assert(rejected,"invalid capacity");
+  }
+  const deep=replica(16384);
+  for(let i=1;i<=16384;i++)deep.receive({clock:i,actor:"a",kind:"insert",ref:i===1?null:(i-1)+":a",char:"x"});
+  assert(deep.view().text.length===16384&&deep.view().unresolved===0,"deep traversal");
+  const root={clock:1,actor:"a",kind:"insert",ref:null,char:"R"};
+  const tomb={clock:2,actor:"b",kind:"delete",ref:"1:a"};
+  const invalid={clock:3,actor:"c",kind:"insert",ref:"2:b",char:"I"};
+  const descendant={clock:4,actor:"c",kind:"insert",ref:"3:c",char:"D"};
+  let cases=0;
+  for(const order of permutations([root,tomb,invalid,descendant])){
+    const r=replica();for(const op of order)r.receive(op);
+    const v=r.view();assert(v.text===""&&v.reachable===1&&v.unresolved===2&&v.unresolvedDeletes===0,"unresolved deterministic");cases++;
+  }
+  const r=replica();r.receive(tomb);assert(r.view().unresolvedDeletes===1,"missing delete target");r.receive(root);assert(r.view().unresolvedDeletes===0&&r.view().text==="","late target");
+  return {deep:16384,invalidCapacities:7,invalidReferencePermutations:cases};
+}
+console.log("PASS bounded iterative CRDT",JSON.stringify(hardeningTests()));
