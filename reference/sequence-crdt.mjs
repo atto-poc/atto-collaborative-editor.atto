@@ -48,6 +48,20 @@ function replica(limit=128){
     return [...ops.values()].sort((a,b)=>a.clock-b.clock||(a.actor<b.actor?-1:a.actor>b.actor?1:0))
       .map(({clock,actor,kind,ref,char})=>kind==="insert"?{clock,actor,kind,ref,char}:{clock,actor,kind,ref});
   }
+  // Exact-inventory delta: Lamport clocks are not gap-free sequence numbers.
+  // Never infer delivery of an earlier operation from a later clock.
+  function delta(peer){
+    if(!Array.isArray(peer)||peer.length>16384)throw RangeError("invalid inventory");
+    const known=new Map();
+    for(let i=0;i<peer.length;i++){
+      const d=Object.getOwnPropertyDescriptor(peer,String(i));
+      if(!d||!Object.hasOwn(d,"value"))throw Error("invalid inventory item");
+      const op=normalize(d.value),old=known.get(op.id)??ops.get(op.id);
+      if(old&&old.canonical!==op.canonical)throw Error("identity collision");
+      known.set(op.id,op);
+    }
+    return snapshot().filter(op=>!known.has(op.clock+":"+op.actor));
+  }
   function view(){
     const children=new Map(), deleted=new Set();
     for(const op of ops.values()){
@@ -69,7 +83,7 @@ function replica(limit=128){
     const unresolvedDeletes=Array.from(ops.values()).filter(op=>op.kind==="delete"&&!visited.has(op.ref)).length;
     return {text:output.join(""),reachable:visited.size,accepted:ops.size,unresolved,unresolvedDeletes};
   }
-  return {receive,view,merge,snapshot};
+  return {receive,view,merge,snapshot,delta};
 }
 function* permutations(xs){if(!xs.length){yield [];return}for(let i=0;i<xs.length;i++)for(const rest of permutations(xs.filter((_,j)=>i!==j)))yield [xs[i],...rest]}
 function tests(){
@@ -167,3 +181,34 @@ function strictRecords(){
   return rejected;
 }
 console.log("PASS strict CRDT records",strictRecords());
+
+function deltaTests(){
+  const all=[{clock:1,actor:"a",kind:"insert",ref:null,char:"A"},
+    {clock:7,actor:"a",kind:"insert",ref:"1:a",char:"x"},
+    {clock:12,actor:"a",kind:"delete",ref:"1:a"},
+    {clock:9,actor:"b",kind:"insert",ref:null,char:"B"},
+    {clock:13,actor:"c",kind:"insert",ref:"7:a",char:"!"}];
+  const subset=m=>all.filter((_,i)=>m&(1<<i));
+  let pairs=0,transmitted=0;
+  for(let a=0;a<32;a++)for(let b=0;b<32;b++){
+    const left=replica(),right=replica(),want=replica();
+    left.merge(subset(a));right.merge(subset(b));want.merge(subset(a|b));
+    const l=left.delta(right.snapshot()),r=right.delta(left.snapshot());
+    assert(l.length===subset(a&~b).length&&r.length===subset(b&~a).length,"exact missing operations");
+    left.merge(r);right.merge(l);
+    assert(JSON.stringify(left.snapshot())===JSON.stringify(want.snapshot())&&JSON.stringify(right.view())===JSON.stringify(want.view()),"delta convergence");
+    assert(left.delta(right.snapshot()).length===0,"quiescent delta");
+    pairs++;transmitted+=l.length+r.length;
+  }
+  const r=replica();r.merge(all);const before=JSON.stringify(r.snapshot());
+  const laterOnly=[all[2]],missing=r.delta(laterOnly);
+  assert(missing.some(x=>x.clock===1),"clock holes not suppressed");
+  let denied=0;
+  for(const inventory of [[{...all[0],char:"Z"}],[all[0],{...all[0],char:"Z"}],Array(1),[null]]){
+    try{r.delta(inventory)}catch{denied++}
+    assert(JSON.stringify(r.snapshot())===before,"inventory cannot mutate local replica");
+  }
+  assert(denied===4,"bad inventory rejected");
+  return {pairs,transmitted,denied};
+}
+console.log("PASS exact CRDT delta",JSON.stringify(deltaTests()));
