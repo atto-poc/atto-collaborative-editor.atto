@@ -19,10 +19,10 @@ function replica(limit=128){
     const id=`${op.clock}:${op.actor}`;
     const ref=op.ref;
     if(ref!==null){
-      if(typeof ref!=="string"||!/^[1-9][0-9]*:[abc]$/.test(ref)||!Number.isSafeInteger(Number(ref.split(":")[0]))||Number(ref.split(":")[0])>=op.clock)throw Error("invalid reference");
+      if(typeof ref!=="string"||ref.length>18||!/^[1-9][0-9]*:[abc]$/.test(ref)||!Number.isSafeInteger(Number(ref.split(":")[0]))||Number(ref.split(":")[0])>=op.clock)throw Error("invalid reference");
     }
     if(op.kind==="insert"){
-      if(typeof op.char!=="string"||[...op.char].length!==1||/[\uD800-\uDFFF]/u.test(op.char))throw Error("invalid scalar");
+      if(typeof op.char!=="string"||op.char.length>2||[...op.char].length!==1||/[\uD800-\uDFFF]/u.test(op.char))throw Error("invalid scalar");
     }else if(ref===null||op.char!==undefined)throw Error("invalid deletion");
     const canonical=JSON.stringify([op.clock,op.actor,op.kind,ref,op.char??null]);
     return {id,clock:op.clock,actor:op.actor,kind:op.kind,ref,char:op.char,canonical};
@@ -212,3 +212,18 @@ function deltaTests(){
   return {pairs,transmitted,denied};
 }
 console.log("PASS exact CRDT delta",JSON.stringify(deltaTests()));
+
+function scalarBounds(){
+  const r=replica(),a={clock:1,actor:"a",kind:"insert",ref:null,char:"🌱"};
+  assert(r.receive(a),"astral scalar");
+  const before=JSON.stringify(r.snapshot());
+  let denied=0;
+  for(const bad of [{...a,clock:2,char:"x".repeat(1048576)},{...a,clock:2,ref:"9".repeat(1048576)+":a"},{...a,clock:2,char:"ab"},{...a,clock:2,char:"\ud800"},{...a,clock:2,ref:"9007199254740992:a"}]){
+    let failed=false;try{r.merge([{...a,clock:3},bad])}catch{failed=true}
+    assert(failed&&JSON.stringify(r.snapshot())===before,"oversize/malformed data atomic rejection");denied++;
+  }
+  const high=replica();high.receive({...a,clock:Number.MAX_SAFE_INTEGER-1});
+  assert(high.receive({...a,clock:Number.MAX_SAFE_INTEGER,ref:(Number.MAX_SAFE_INTEGER-1)+":a"}),"largest safe reference");
+  return denied;
+}
+console.log("PASS bounded scalar admission",scalarBounds());
