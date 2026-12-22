@@ -1,0 +1,10 @@
+[package]
+name = "atto-collaborative-editor-harness"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency verification harness for atto-collaborative-editor: manifest validation, node models, a z3 proof arm, and the pinned Java guest."
+publish = false
+
+[lib]
+name = "harness"
+path = "src/lib.rs"
