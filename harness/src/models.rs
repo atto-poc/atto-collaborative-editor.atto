@@ -7,7 +7,7 @@
 use crate::support::{repo_root, run, which, RunOutput};
 
 /// Every node model the repository pins, in workflow order.
-pub const MODELS: &[&str] = &[];
+pub const MODELS: &[&str] = &["reference/sequence-crdt.mjs"];
 
 pub enum NodeArm {
     Ran(Vec<(String, RunOutput)>),

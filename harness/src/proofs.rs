@@ -6,10 +6,10 @@
 
 use crate::support::{repo_root, run, which, RunOutput};
 
-pub const PROOF: &str = "";
+pub const PROOF: &str = "formal/delta-union.smt2";
 
 /// Expected z3 results, one per line, exactly as the workflow pins them.
-pub const EXPECTED_RESULTS: &[&str] = &[];
+pub const EXPECTED_RESULTS: &[&str] = &["unsat", "unsat", "unsat", "sat"];
 
 pub enum ProofArm {
     Verified(RunOutput),
