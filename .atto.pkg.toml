@@ -1,0 +1,16 @@
+schema_version = "1"
+
+[project]
+name = "atto-collaborative-editor"
+version = "0.1.0"
+root = "."
+
+[source]
+roots = ["tests"]
+import_paths = []
+
+[entrypoints]
+main = "tests/scenarios/hello.atto"
+
+[build]
+library_profile = "std"
